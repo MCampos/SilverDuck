@@ -1,90 +1,118 @@
 # Silver Duck Comment Classifier
 
-Silver Duck is a WordPress plugin that routes incoming comments through a modern LLM to decide whether they should be approved, held for moderation, or marked as spam. The plugin prioritises OpenRouter models, automatically falls back to Groq when available, and keeps a searchable audit trail of every decision it makes.
+![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-21759B?logo=wordpress&logoColor=white)
+![PHP](https://img.shields.io/badge/PHP-7.4%2B-777BB4?logo=php&logoColor=white)
+![Version](https://img.shields.io/badge/version-1.2.18-blue)
+![License](https://img.shields.io/badge/license-GPL--2.0--or--later-green)
+
+A WordPress plugin that sends incoming comments to a large language model and decides whether to approve them, hold them for moderation or mark them as spam. Cheap heuristics run first so obvious spam never costs an API call. OpenRouter is the primary provider, Groq is an optional automatic fallback, and every decision is written to a searchable audit log.
 
 ## Features
 
-- **Two-stage defence** – fast heuristics (link counts, blacklists, disposable emails) run before any API call, saving tokens and time.
-- **LLM classification** – configurable OpenRouter model, confidence threshold, and behaviour for spam/ham decisions.
-- **Groq fallback** – optional provider that automatically takes over if OpenRouter is rate limited or unreachable.
-- **Transparent logging** – browse structured logs with pretty-printed JSON responses, filter by error, model, decision, date, or comment ID.
-- **Admin toolkit** – test ad-hoc comments, re-run batches of pending comments, and purge logs from the Tools page.
-- **Safety oriented** – honours WordPress capability checks, nonces, autoload settings for secrets, and supports cron-driven log retention.
+- **Two-stage defence.** Link limits, content and author blacklists and disposable-email checks run before any API call, saving tokens and time.
+- **LLM classification.** Any OpenRouter model, a configurable confidence threshold, and a choice of action for spam and for valid comments.
+- **Groq fallback.** Takes over automatically when OpenRouter is rate limited or unreachable.
+- **Rate-limit backoff.** Reads retry headers on HTTP 429 and pauses the provider site-wide until the window passes.
+- **Post context.** Optionally sends a trimmed summary of the post so the model can judge whether a comment is on topic.
+- **Transparent logging.** Structured logs with pretty-printed JSON responses, filterable by decision, error, model, date or comment ID.
+- **Admin toolkit.** Test any text on demand, re-run the moderation queue, and purge logs from the Tools page.
+- **WordPress-native safety.** Capability checks, nonces, write-only key fields, and cron-driven log retention.
+
+## How it works
+
+```
+new comment
+   │
+   ├─ preprocess_comment / pre_comment_approved (priority 9)
+   │
+   ├─ 1. Heuristics ── too many links? blacklisted text, name or email domain?
+   │                    disposable email? ──▶ spam/hold immediately (logged)
+   │
+   ├─ 2. LLM ───────── OpenRouter model ──(429 / unavailable)──▶ Groq model
+   │                    strict JSON verdict: label + confidence + reasons
+   │
+   └─ 3. Action ────── spam above threshold → Mark as Spam or Hold
+                        valid → approve (optional) · errors fail safe to Hold
+                        every step → {prefix}silver_duck_logs table
+```
 
 ## Requirements
 
-- WordPress 5.8 or newer.
-- PHP 7.4+.
-- OpenRouter account and API key (required for primary provider).
-- Optional Groq account and API key (used only when you enable fallback).
+- WordPress 5.8 or newer (tested up to 6.6)
+- PHP 7.4 or newer
+- An [OpenRouter](https://openrouter.ai) API key
+- Optional: a [Groq](https://groq.com) API key for the fallback
 
 ## Installation
 
-1. Download or clone this repository into your WordPress `wp-content/plugins/` directory. You can also build a ZIP from GitHub Releases and upload it via **Plugins → Add New → Upload**.
-2. Activate the plugin in **Plugins → Installed Plugins**.
-3. A new top-level **Silver Duck** menu will appear in the WordPress admin sidebar.
+1. Download the ZIP from [Releases](../../releases), or clone this repository into `wp-content/plugins/silver-duck/`.
+2. Activate it under **Plugins → Installed Plugins**.
+3. A **Silver Duck** menu appears in the admin sidebar.
 
 ## Configuration
 
-Navigate to **Silver Duck → Settings** to configure the classifier.
+Everything lives under **Silver Duck → Settings**.
 
-### 1. Core settings
+### Core settings
 
-- **Enable classifier** – turn the system on/off without deactivating the plugin.
-- **OpenRouter API Key** – paste your key (the field is write-only; leave blank to keep the saved key).
-- **Model** – any OpenRouter model slug (defaults to `meta-llama/llama-3.2-3b-instruct:free`).
-- **Spam threshold** – confidence level (0–1) that determines when LLM “spam” responses are auto-acted upon.
-- **When labeled spam** – choose `Mark as Spam` or `Hold for Moderation` as the automatic action.
-- **API timeout** – seconds to wait for the provider before failing safe.
-- **Force "Spam" when LLM says spam** – skips the threshold checks and always follows a spam verdict.
-- **Auto-approve when LLM says valid** – automatically approves ham/valid results.
-- **Also classify comments from logged-in users** – extend LLM checks to authenticated commenters.
+| Setting | What it does |
+| --- | --- |
+| Enable classifier | Turns the system on or off without deactivating the plugin |
+| OpenRouter API key | Write-only; leave blank to keep the saved key |
+| Model | Any OpenRouter model slug (default `meta-llama/llama-3.2-3b-instruct:free`) |
+| Spam threshold | Confidence (0–1) above which a "spam" verdict is acted on |
+| When labeled spam | `Mark as Spam` or `Hold for Moderation` |
+| API timeout | Seconds to wait before failing safe |
+| Force "Spam" when LLM says spam | Ignores the threshold and always follows a spam verdict |
+| Auto-approve when LLM says valid | Approves valid comments automatically |
+| Also classify logged-in users | Extends checks to authenticated commenters |
 
-### 2. Content heuristics
+### Content heuristics
 
-Configure link-count limits and term blacklists that short-circuit common spam before hitting the API.
+Maximum links per comment and a term blacklist that short-circuit common spam before the API is called.
 
-### 3. Author field checks
+### Author field checks
 
-Enable disposable-email detection, domain blacklists, and author name phrase filters.
+Disposable-email detection, email domain blacklist and author-name phrase filters.
 
-### 4. Post context
+### Post context
 
-Send a trimmed summary of the post content to the LLM so it can judge topical relevance. Adjust maximum characters (default 2000).
+Sends up to N characters of the post (default 2,000) so the model can judge relevance.
 
-### 5. Groq fallback
+### Groq fallback
 
-1. Check **Enable Groq fallback**.
-2. Paste your Groq API key.
-3. Provide a Groq model slug (e.g. `llama-3.1-8b-instant`).
-4. Save. The plugin will now retry with Groq when OpenRouter responds with 429s or similar availability errors. Logs display `groq:<model>` to indicate the provider used.
+Enable it, paste a Groq API key and choose a model (for example `llama-3.1-8b-instant`). Logs show `groq:<model>` whenever Groq answered.
 
-### 6. Maintenance
+### Maintenance
 
-Set log retention (days). A daily cron purges entries older than the configured value.
+Log retention in days. A daily WP-Cron job deletes older entries.
 
-## Daily Usage Workflow
+## Daily use
 
-1. **Live comments** – Silver Duck runs automatically when comments are posted. Decisions honour the heuristics, OpenRouter, and optional Groq fallback settings.
-2. **Tools page** (`Silver Duck → Tools`):
-   - **Test a Comment** – paste sample text to see an immediate classification and inspect the log entry.
-   - **Recheck Pending Comments** – re-run the classifier against items in the moderation queue (non-destructive; it only logs results).
-   - **Purge Logs** – manual purge based on retention rules.
-3. **Logs page** – filter by decision, error, model, comment ID, or date range. Click **View** in the response column to inspect the formatted JSON payload returned by the provider.
+- **Live comments** are classified automatically as they arrive.
+- **Silver Duck → Tools**
+  - *Test a Comment*: paste sample text and see the verdict and its log entry.
+  - *Recheck Pending Comments*: re-run the classifier over the moderation queue. Non-destructive; it only logs results.
+  - *Purge Logs*: apply the retention rule now.
+- **Silver Duck → Logs**: filter by decision, error, model, comment ID or date; click **View** to inspect the provider's JSON.
 
 ## Troubleshooting
 
-- **“Missing OpenRouter API key” error** – revisit **Settings** and ensure the key field is filled before saving.
-- **Rate limited** – check the logs; Silver Duck stores retry headers and schedules automatic backoff. Consider enabling Groq fallback as a secondary provider.
-- **No responses in logs** – new entries now always include JSON (even for errors). If you see `-`, the entry predates version 1.2.10.
-- **Cron purge not running** – confirm WP-Cron is enabled or set up an external cron hitting `wp-cron.php`.
+| Symptom | Fix |
+| --- | --- |
+| "Missing OpenRouter API key" | Fill in the key field under Settings and save |
+| Rate limited | The plugin backs off on its own; enable the Groq fallback as a second provider |
+| A log row shows `-` for the response | The entry predates 1.2.10; newer entries always store JSON, errors included |
+| Log purge never runs | Make sure WP-Cron is enabled, or call `wp-cron.php` from a system cron |
 
 ## Development
 
-- The plugin has no external PHP dependencies; standard WordPress hooks and APIs are used.
-- GitHub Actions builds the distributable ZIP whenever a version tag (e.g. `v1.2.15`) is pushed.
-- To contribute, fork the repo, create feature branches, and open pull requests. Keep documentation and changelog entries in sync with feature changes.
+- Two files: `silver-duck.php` (the plugin) and `uninstall.php` (removes options and the log table). No external PHP dependencies.
+- `readme.txt` is the WordPress.org-style readme; keep its `Stable tag` equal to the plugin header's `Version`.
+- GitHub Actions (`.github/workflows/release.yml`) checks that both versions match the tag, builds the distributable ZIP, and publishes a GitHub Release when a `v*` tag is pushed (for example `v1.2.18`).
 
-## Support
+Bug reports and pull requests are welcome. Please redact API keys from any log excerpts you share, and say whether OpenRouter, Groq or both were enabled.
 
-For bugs or feature requests, open an issue on the GitHub repository. Include relevant log excerpts (with API keys redacted) and note whether OpenRouter and/or Groq were active when the issue occurred.
+## License
+
+GPL-2.0-or-later. Author: Matt Campos.
